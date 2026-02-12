@@ -2,101 +2,163 @@
 import { NextResponse } from 'next/server'
 import type { NextRequest } from 'next/server'
 import { jwtVerify } from 'jose'
+import type { TokenPayload } from '@/lib/auth'
 
+// ============================================
+// CONFIGURATION
+// ============================================
+
+// Must be duplicated here — middleware runs on the Edge Runtime
+// and cannot import from src/lib/auth.ts (which uses next/headers).
 const JWT_SECRET = new TextEncoder().encode(
   process.env.JWT_SECRET || 'fallback-secret-change-in-production'
 )
-const TOKEN_NAME = 'careops_token'
 
-/**
- * Routes Configuration
- */
-const PUBLIC_ROUTES = ['/login', '/register']
+const SESSION_COOKIE = 'session'
+
+// ============================================
+// ROUTE DEFINITIONS
+// ============================================
+
+/** Routes that require a valid session to access. */
+const PROTECTED_PREFIXES = [
+  '/dashboard',
+  '/customers',
+  '/bookings',
+  '/inventory',
+  '/contacts',
+  '/inbox',
+  '/services',
+  '/settings',
+  '/team',
+]
+
+/** Auth routes — authenticated users should be redirected away from these. */
 const AUTH_ROUTES = ['/login', '/register']
-const PROTECTED_ROUTES = ['/dashboard', '/inbox', '/bookings', '/contacts', '/services', '/inventory', '/team', '/settings']
-const ONBOARDING_ROUTE = '/onboarding'
 
-/**
- * Middleware Function
- * Protects dashboard routes and enforces onboarding completion
- */
+/** Routes always accessible regardless of auth state. */
+const PUBLIC_PREFIXES = [
+  '/book',
+  '/forms',
+  '/contact',
+  '/api/webhooks',
+  '/_next',
+  '/static',
+  '/favicon.ico',
+]
+
+// ============================================
+// HELPERS
+// ============================================
+
+function isPublicRoute(pathname: string): boolean {
+  return PUBLIC_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+}
+
+function isProtectedRoute(pathname: string): boolean {
+  return PROTECTED_PREFIXES.some((prefix) => pathname.startsWith(prefix))
+}
+
+function isAuthRoute(pathname: string): boolean {
+  return AUTH_ROUTES.some((route) => pathname.startsWith(route))
+}
+
+async function decodeSession(token: string): Promise<TokenPayload | null> {
+  try {
+    const { payload } = await jwtVerify(token, JWT_SECRET)
+    return payload as TokenPayload
+  } catch {
+    return null
+  }
+}
+
+// ============================================
+// MIDDLEWARE
+// ============================================
+
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl
-  const token = request.cookies.get(TOKEN_NAME)?.value
 
-  // Allow public routes (booking pages, contact forms, etc.)
-  if (pathname.startsWith('/book') || 
-      pathname.startsWith('/contact') || 
-      pathname.startsWith('/forms') ||
-      pathname.startsWith('/api/webhooks') ||
-      pathname.startsWith('/_next') ||
-      pathname.startsWith('/static')) {
+  // Always allow public routes through immediately
+  if (isPublicRoute(pathname)) {
     return NextResponse.next()
   }
 
-  // Check if user is authenticated
-  let payload: any = null
+  // Read and verify the session cookie
+  const token = request.cookies.get(SESSION_COOKIE)?.value
+  let session: TokenPayload | null = null
+
   if (token) {
-    try {
-      const { payload: verifiedPayload } = await jwtVerify(token, JWT_SECRET)
-      payload = verifiedPayload
-    } catch (error) {
-      // Invalid token - clear it
+    session = await decodeSession(token)
+
+    // Token exists but is invalid/expired — clear it and redirect to login
+    if (!session) {
       const response = NextResponse.redirect(new URL('/login', request.url))
-      response.cookies.delete(TOKEN_NAME)
+      response.cookies.delete(SESSION_COOKIE)
       return response
     }
   }
 
-  const isAuthenticated = !!payload
-  const isAuthRoute = AUTH_ROUTES.some(route => pathname.startsWith(route))
-  const isProtectedRoute = PROTECTED_ROUTES.some(route => pathname.startsWith(route))
-  const isOnboardingRoute = pathname.startsWith(ONBOARDING_ROUTE)
+  const isAuthenticated = session !== null
 
-  // Redirect authenticated users away from auth pages
-  if (isAuthenticated && isAuthRoute) {
-    // If onboarding not completed, send to onboarding
-    if (!payload.onboardingCompleted) {
-      return NextResponse.redirect(new URL(ONBOARDING_ROUTE, request.url))
-    }
-    // Otherwise send to dashboard
-    return NextResponse.redirect(new URL('/dashboard', request.url))
+  // ── Authenticated user hitting an auth route ──────────────────────────────
+  // e.g. a logged-in user navigates to /login or /register
+  if (isAuthenticated && isAuthRoute(pathname)) {
+    const destination = session!.onboardingCompleted
+      ? '/dashboard'
+      : '/onboarding'
+    return NextResponse.redirect(new URL(destination, request.url))
   }
 
-  // Redirect unauthenticated users to login
-  if (!isAuthenticated && (isProtectedRoute || isOnboardingRoute)) {
+  // ── Unauthenticated user hitting a protected route ────────────────────────
+  if (!isAuthenticated && isProtectedRoute(pathname)) {
     const loginUrl = new URL('/login', request.url)
+    // Preserve intended destination so we can redirect after login
     loginUrl.searchParams.set('redirect', pathname)
     return NextResponse.redirect(loginUrl)
   }
 
-  // Enforce onboarding completion for protected routes
-  if (isAuthenticated && isProtectedRoute && !payload.onboardingCompleted) {
-    return NextResponse.redirect(new URL(ONBOARDING_ROUTE, request.url))
+  // ── Authenticated user on a protected route, onboarding incomplete ────────
+  if (
+    isAuthenticated &&
+    isProtectedRoute(pathname) &&
+    !session!.onboardingCompleted &&
+    !pathname.startsWith('/onboarding')
+  ) {
+    return NextResponse.redirect(new URL('/onboarding', request.url))
   }
 
-  // Redirect to dashboard if onboarding is already completed
-  if (isAuthenticated && isOnboardingRoute && payload.onboardingCompleted) {
+  // ── Authenticated user hits /onboarding but already completed it ──────────
+  if (
+    isAuthenticated &&
+    pathname.startsWith('/onboarding') &&
+    session!.onboardingCompleted
+  ) {
     return NextResponse.redirect(new URL('/dashboard', request.url))
   }
 
-  // Allow the request to proceed
+  // ── Unauthenticated user hits /onboarding ─────────────────────────────────
+  if (!isAuthenticated && pathname.startsWith('/onboarding')) {
+    return NextResponse.redirect(new URL('/login', request.url))
+  }
+
+  // All other cases — allow through
   return NextResponse.next()
 }
 
-/**
- * Matcher Configuration
- * Define which routes this middleware should run on
- */
+// ============================================
+// MATCHER
+// ============================================
+
 export const config = {
   matcher: [
     /*
-     * Match all request paths except:
-     * - _next/static (static files)
-     * - _next/image (image optimization files)
-     * - favicon.ico (favicon file)
-     * - public folder
+     * Run middleware on all paths EXCEPT:
+     * - _next/static  (static asset chunks)
+     * - _next/image   (image optimisation)
+     * - favicon.ico
+     * - Any file with an extension (e.g. .svg, .png, .jpg)
      */
-    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
+    '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js)$).*)',
   ],
 }

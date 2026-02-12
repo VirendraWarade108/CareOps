@@ -36,3 +36,4 @@ export async function disconnectPrisma() {
  * Type-safe Prisma client export
  */
 export type PrismaClientType = typeof prisma
+export default prisma

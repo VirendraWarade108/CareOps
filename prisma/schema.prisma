@@ -1,0 +1,223 @@
+// prisma/schema.prisma
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// USER & AUTHENTICATION
+// ============================================
+
+enum UserRole {
+  OWNER
+  STAFF
+}
+
+model User {
+  id                   String   @id @default(uuid())
+  email                String   @unique
+  password             String
+  fullName             String
+  phone                String?
+  role                 UserRole @default(STAFF)
+  onboardingCompleted  Boolean  @default(false)
+  onboardingStep       Int      @default(0)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  // Relationships
+  bookings             Booking[]
+  managedInventory     InventoryItem[]
+  customers            Customer[]        @relation("CustomerOwner")
+  
+  @@map("users")
+}
+
+// ============================================
+// BUSINESS SETTINGS
+// ============================================
+
+model BusinessSettings {
+  id              String   @id @default(uuid())
+  businessName    String
+  businessEmail   String
+  businessPhone   String?
+  businessHours   Json     // JSON structure for weekly hours
+  timezone        String   @default("America/New_York")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("business_settings")
+}
+
+// ============================================
+// CUSTOMER CRM (NEW)
+// ============================================
+
+model Customer {
+  id          String   @id @default(uuid())
+  firstName   String
+  lastName    String
+  email       String?  @unique
+  phone       String?
+  address     String?
+  notes       String?  @db.Text
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Relationships
+  ownerId     String
+  owner       User     @relation("CustomerOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  bookings    Booking[]
+  
+  @@map("customers")
+}
+
+// ============================================
+// SERVICES
+// ============================================
+
+model Service {
+  id              String   @id @default(uuid())
+  name            String
+  description     String   @db.Text
+  durationMinutes Int
+  price           Decimal  @db.Decimal(10, 2)
+  active          Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  // Relationships
+  bookings        Booking[]
+
+  @@map("services")
+}
+
+// ============================================
+// BOOKINGS
+// ============================================
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+  NO_SHOW
+}
+
+model Booking {
+  id              String        @id @default(uuid())
+  scheduledAt     DateTime
+  durationMinutes Int
+  status          BookingStatus @default(PENDING)
+  notes           String?       @db.Text
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relationships
+  customerId      String
+  customer        Customer      @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  
+  serviceId       String
+  service         Service       @relation(fields: [serviceId], references: [id], onDelete: Cascade)
+  
+  assignedToUserId String
+  assignedToUser   User         @relation(fields: [assignedToUserId], references: [id], onDelete: Cascade)
+
+  @@map("bookings")
+}
+
+// ============================================
+// CONTACTS (Legacy - may be replaced by Customer)
+// ============================================
+
+model Contact {
+  id            String   @id @default(uuid())
+  email         String?  @unique
+  fullName      String
+  phone         String?
+  metadata      Json?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  // Relationships
+  conversations Conversation[]
+
+  @@map("contacts")
+}
+
+// ============================================
+// CONVERSATIONS & MESSAGING
+// ============================================
+
+enum ConversationChannel {
+  EMAIL
+  SMS
+  PHONE
+  FORM
+}
+
+enum ConversationStatus {
+  OPEN
+  PENDING
+  CLOSED
+}
+
+model Conversation {
+  id         String              @id @default(uuid())
+  channel    ConversationChannel
+  status     ConversationStatus  @default(OPEN)
+  subject    String?
+  lastMessage String?            @db.Text
+  createdAt  DateTime            @default(now())
+  updatedAt  DateTime            @updatedAt
+
+  // Relationships
+  contactId  String
+  contact    Contact             @relation(fields: [contactId], references: [id], onDelete: Cascade)
+  
+  messages   Message[]
+
+  @@map("conversations")
+}
+
+model Message {
+  id             String   @id @default(uuid())
+  content        String   @db.Text
+  isFromCustomer Boolean  @default(true)
+  metadata       Json?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relationships
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@map("messages")
+}
+
+// ============================================
+// INVENTORY MANAGEMENT
+// ============================================
+
+model InventoryItem {
+  id                String   @id @default(uuid())
+  name              String
+  description       String?  @db.Text
+  quantityCurrent   Int
+  quantityThreshold Int
+  unit              String
+  unitCost          Decimal  @db.Decimal(10, 2)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  // Relationships
+  managedByUserId   String
+  managedByUser     User     @relation(fields: [managedByUserId], references: [id], onDelete: Cascade)
+
+  @@map("inventory_items")
+}
